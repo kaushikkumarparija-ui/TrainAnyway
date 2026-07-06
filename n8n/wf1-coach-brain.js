@@ -149,11 +149,12 @@ try {
   const message = String(payload.message || "").trim();
   if (!userId) return [{ json: { reply: "Missing user_id.", cards: [] } }];
 
-  const logMsgs = async (userText, coachText) => {
+  const logMsgs = async (userText, coachText, cards) => {
     try {
       const rows = [];
-      if (userText) rows.push({ user_id: userId, role: "user", content: userText });
-      if (coachText) rows.push({ user_id: userId, role: "coach", content: coachText });
+      // PostgREST bulk inserts need identical keys on every row — always include cards.
+      if (userText) rows.push({ user_id: userId, role: "user", content: userText, cards: [] });
+      if (coachText) rows.push({ user_id: userId, role: "coach", content: coachText, cards: cards || [] });
       if (rows.length) await sbWrite("messages", rows);
     } catch (e) { /* never block the reply on logging */ }
   };
@@ -188,7 +189,7 @@ try {
         return [{ json: { reply: PARQ_GATE_REPLY, cards: [], gated: true } }];
       }
       // PAR-Q passed -> build the week-1 plan
-      const library = await sbGet("exercises?select=id,name,muscle_group,equipment,difficulty,contraindication_tags&limit=200");
+      const library = await sbGet("exercises?select=id,name,muscle_group,equipment,difficulty,contraindication_tags,image_url&limit=200");
       const equip = profile.equipment || "none";
       const allowed = library.filter((e) => e.equipment === "none" || equip.includes(e.equipment));
       const compact = allowed.slice(0, 80).map((e) => `${e.id}|${e.name}|${e.muscle_group}|${e.equipment}|${e.difficulty}`).join("\n");
@@ -214,12 +215,25 @@ try {
       await sbWrite("profiles?on_conflict=user_id", { user_id: userId, par_q_status: "passed", onboarding_step: 100 }, true);
 
       const nameById = Object.fromEntries(library.map((e) => [e.id, e.name]));
+      const imgById = Object.fromEntries(library.map((e) => [e.id, e.image_url]));
+      // Cards in the app's display shape: names/details/thumbnails, not raw ids.
+      const displayCards = sessionRows.map((row, i) => ({
+        id: row.id,
+        title: row.title,
+        duration_min: row.duration_min,
+        intensity: row.intensity,
+        exercises: (plan.sessions[i].exercises || []).map((e) => ({
+          name: nameById[e.id] || e.id,
+          detail: e.sets ? `${e.sets} × ${e.reps ?? ""}`.trim() : undefined,
+          thumbnail: imgById[e.id] || undefined,
+        })),
+      }));
       const lines = plan.sessions.map((s) => `• ${s.scheduled_date} — ${s.title} (${s.duration_min} min, ${s.intensity}): ${s.exercises.map((e) => nameById[e.id]).join(", ")}`).join("\n");
       const reply = validateReply(
         `You're all set ✅ Here's week 1:\n\n${lines}\n\nWhy this plan: ${plan.rationale}\n\nEvery session also has a 10-minute fallback version — "no time" never means "skip". One habit that really helps: when and where will you do the first one?`
       );
-      await logMsgs(message, reply);
-      return [{ json: { reply, cards: sessionRows } }];
+      await logMsgs(message, reply, displayCards);
+      return [{ json: { reply, cards: displayCards } }];
     }
     // Normal onboarding step: save answer, ask next question
     const idx = step - 1;
