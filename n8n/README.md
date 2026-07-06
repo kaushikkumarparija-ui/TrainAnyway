@@ -32,8 +32,8 @@ validator (no guilt, no diet advice).
 
 | Mode | URL | When |
 |---|---|---|
-| Production | `https://info15779.n8n-wsk.com/webhook/chat` | workflow toggled Active — use this in the app |
-| Test | `https://info15779.n8n-wsk.com/webhook-test/chat` | only while "Listen for test event" is running in the editor |
+| Production | `https://info15779.n8n-wsk.com/webhook/trainanyway-chat` | workflow toggled Active — use this in the app |
+| Test | `https://info15779.n8n-wsk.com/webhook-test/trainanyway-chat` | only while "Listen for test event" is running in the editor |
 
 ### Smoke test (Day 1 gate)
 
@@ -44,7 +44,7 @@ With the workflow Active, run each of these and check the reply:
 
 ```bash
 # 1. Cold start — should reply with the goal question
-curl -s -X POST https://info15779.n8n-wsk.com/webhook/chat \
+curl -s -X POST https://info15779.n8n-wsk.com/webhook/trainanyway-chat \
   -H "Content-Type: application/json" \
   -d '{"user_id":"1de4def3-c59c-43ea-98ba-7ca6f37a5c37","message":"hi"}'
 
@@ -81,3 +81,13 @@ delete from profiles where user_id = '1de4def3-c59c-43ea-98ba-7ca6f37a5c37';
 
 WF2 (weekly plan engine, cron), WF3 (nudge engine, cron), WF4 (Telegram linking +
 inbound), and full intent routing in WF1 (log workout, trade-off, travel/fatigue/illness).
+
+## Day 1 gate — VERIFIED 2026-07-06 ✅
+
+All four checks passed against the live workflow (path renamed to `trainanyway-chat`
+after a stale-webhook conflict blocked activation on the original path):
+
+- ✅ Fresh user onboarded end-to-end; week-1 plan with rationale (3 sessions, 40 min, low/moderate)
+- ✅ `plans`/`sessions` rows written; every exercise id validates against the library
+- ✅ PAR-Q "YES" gates the user (second test user `test2@trainanyway.app`, id `7d0265aa-1b3e-431d-abf2-f1ef006dd4cd`, is left in gated state — useful for demoing)
+- ✅ Red-flag halt verified with "my chest hurts" / "dizzy" / "short of breath"; benign "sore legs" correctly NOT halted (regex broadened after first version missed "chest hurts")

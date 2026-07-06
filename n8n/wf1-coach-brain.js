@@ -57,7 +57,9 @@ const llm = async (messages, { jsonMode = false, maxTokens = 900, temperature = 
 };
 
 // ===== Rulebook (deterministic — R1/R2/R3/R5/R6 subset live on Day 1) =====
-const RED_FLAG = /chest pain|chest tightness|heart pain|dizzy|dizziness|faint|fainted|passed out|sharp pain|can'?t breathe/i;
+// Broad by design: "my chest hurts" must halt, not just the literal phrase "chest pain".
+// Verified 2026-07-06 against: chest hurts / dizzy / short of breath (halt) + sore legs (no halt).
+const RED_FLAG = /(chest|heart)[^.!?]{0,30}(pain|hurt|tight|pressure|ache|discomfort)|(pain|hurt|tight|pressure|ache)[^.!?]{0,30}(chest|heart)|dizz|faint|passed out|black(ed)? out|sharp pain|can'?t breathe|short(ness)? of breath|breathless/i;
 const GUILT = /you failed|no excuses|you should have|disappointed in you|lazy|pathetic|your fault/i;
 const DIET_RX = /you should eat|cut calories|calorie deficit|eat less|take (whey|creatine|supplements)|meal plan for you/i;
 
@@ -262,5 +264,10 @@ try {
   await logMsgs(message, reply);
   return [{ json: { reply, cards: [] } }];
 } catch (err) {
-  return [{ json: { reply: "Something went wrong on my end — give me a moment and try again.", cards: [], error: String(err) } }];
+  return [{ json: {
+    reply: "Something went wrong on my end — give me a moment and try again.",
+    cards: [],
+    error: (err && err.message) || String(err),
+    stack: err && String(err.stack).slice(0, 600),
+  } }];
 }
