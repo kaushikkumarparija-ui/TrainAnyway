@@ -285,7 +285,7 @@ try {
       {
         role: "system",
         content:
-          'Classify a message sent to a fitness coach app. Return STRICT JSON {"intent":"<label>","entities":{}}. Labels: log_workout (reports having done/partially done/skipped a planned workout; entities: {"status":"done|partial|skipped","rpe":"too_easy|just_right|too_hard" if implied}), trade_off (limited time and/or low energy TODAY, wants to adjust; entities: {"minutes":N if stated,"energy":"low|ok"}), travel (is or will be traveling/away; entities: {"days":N if stated}), fatigue (very tired/exhausted/sore but not ill), illness (sick, fever, flu, injured), recovered (says they are better/recovered/back), food_log (describes food they ate; entities: {"meal":"the food text"}), water_log (reports drinking water; entities: {"ml":N if stated}), question (asks anything), smalltalk (greeting/chitchat). Choose exactly one.',
+          'Classify a message sent to a fitness coach app. Return STRICT JSON {"intent":"<label>","entities":{}}. Labels: log_workout (reports having done/partially done/skipped a planned workout; entities: {"status":"done|partial|skipped","rpe":"too_easy|just_right|too_hard" if implied}), trade_off (limited time and/or low energy TODAY, wants to adjust; entities: {"minutes":N if stated,"energy":"low|ok"}), travel (is or will be traveling/away; entities: {"days":N if stated}), fatigue (very tired/exhausted/sore but not ill), illness (sick, fever, flu, injured), recovered (says they are better/recovered/back), food_log (describes food they ate; entities: {"meal":"the food text"}), water_log (reports drinking water; entities: {"ml":N if stated}), create_workout (wants to create/add their OWN custom workout; entities: {"name":"workout name if stated"}), question (asks anything), smalltalk (greeting/chitchat). Choose exactly one.',
       },
       { role: "user", content: message },
     ],
@@ -425,6 +425,27 @@ try {
     const ml = Math.min(parseInt(ent.ml, 10) || 250, 2000);
     await sbWrite("water_logs", { user_id: userId, amount_ml: ml });
     return respond(`+${ml} ml 💧 logged.`);
+  }
+
+  if (intent === "create_workout") {
+    const library = await loadLibrary();
+    const equip = profile.equipment || "none";
+    const allowed = library.filter((e) => e.equipment === "none" || equip.includes(e.equipment));
+    const compact = allowed.slice(0, 80).map((e) => `${e.id}|${e.name}|${e.muscle_group}`).join("\n");
+    const parsed = parseJson(await llm(
+      [
+        { role: "system", content: `Build a custom workout from the user's request. Use ONLY exercise ids from this library (id|name|muscle):\n${compact}\n\nReturn STRICT JSON {"name":"short workout name","exercises":[{"id":"...","sets":N,"reps":"..."}]} with 2-8 exercises matching what the user asked for as closely as the library allows.` },
+        { role: "user", content: message },
+      ],
+      { jsonMode: true, temperature: 0.2, maxTokens: 400 }
+    ).catch(() => null));
+    const libraryIds = new Set(library.map((e) => e.id));
+    const exs = parsed && Array.isArray(parsed.exercises) ? parsed.exercises.filter((e) => libraryIds.has(e.id)) : [];
+    if (exs.length < 2) return respond("I couldn't map that to safe exercises from my library — tell me the muscle groups or moves you want (e.g. \"quick arms: curls and hammer curls\") and I'll build it.");
+    const name = (parsed.name || ent.name || "Custom workout").slice(0, 60);
+    await sbWrite("custom_workouts", { user_id: userId, name, exercise_list: exs, validated: true }); // R8: ids validated above
+    const card = toDisplayCard({ id: undefined, title: name, duration_min: Math.min(exs.length * 8, 60), intensity: "moderate", exercise_ids: exs }, library);
+    return respond(`Saved "${name}" ✅ (${exs.length} exercises, all from my safety-checked library). I can slot it into your week whenever you want — just say "schedule ${name}".`, [card]);
   }
 
   // question / smalltalk — contextual chat

@@ -43,7 +43,9 @@ try {
   }
 
   // --- Inbound chat: route through the coach brain (WF1) and reply here
-  const profs = await sbGet(`profiles?telegram_chat_id=eq.${encodeURIComponent(chatId)}&select=user_id&limit=1`);
+  // Newest profile wins: the demo user (Maya) shares the presenter's chat_id for
+  // outbound nudges, but inbound chat must route to the presenter's real account.
+  const profs = await sbGet(`profiles?telegram_chat_id=eq.${encodeURIComponent(chatId)}&select=user_id&order=created_at.desc&limit=1`);
   if (!profs || !profs.length) {
     await tgSend(chatId, "I don't recognize this Telegram yet — open the TrainAnyway app → Settings → Connect Telegram to link it.");
     return [{ json: { ok: true, unknown: true } }];

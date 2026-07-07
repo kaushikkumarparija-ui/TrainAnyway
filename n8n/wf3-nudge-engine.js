@@ -88,6 +88,31 @@ try {
       const userId = p.user_id;
       const today = dPlus(0, p.tz);
 
+      // --- Motivation weight adaptation (the learning loop) ---
+      // Runs nightly (03:00–03:30 local) or in force mode. Success rate per style
+      // from nudge outcomes (Laplace-smoothed), weight ∝ s², floor 0.10.
+      const hm = localHM(p.tz);
+      if (force || (hm >= 180 && hm < 210)) {
+        const hist = await sbGet(`nudges?user_id=eq.${userId}&outcome=not.is.null&select=style,outcome&limit=200`);
+        if ((hist || []).length >= 8) {
+          const styles = ["streak", "progress", "encouragement", "accountability"];
+          const raw = {};
+          for (const st of styles) {
+            const rows = hist.filter((n) => n.style === st);
+            const s = (rows.filter((n) => n.outcome).length + 1) / (rows.length + 2);
+            raw[st] = s * s;
+          }
+          const sum = styles.reduce((a, k) => a + raw[k], 0) || 1;
+          const w = {};
+          for (const st of styles) w[st] = Math.max(0.1, +(raw[st] / sum).toFixed(2));
+          const norm = styles.reduce((a, k) => a + w[k], 0);
+          for (const st of styles) w[st] = +(w[st] / norm).toFixed(2);
+          await sbPatch(`profiles?user_id=eq.${userId}`, { motivation_weights: w });
+          p.motivation_weights = w;
+          results.push({ user: userId, adapted: w, samples: hist.length });
+        }
+      }
+
       // Cadence gates (R7) — force mode (demo) bypasses
       if (!force) {
         if (inQuietHours(p)) { results.push({ user: userId, skipped: "quiet hours" }); continue; }
@@ -111,6 +136,18 @@ try {
       if (!type && planned.length && !p.recovery_flag && !sentTypes.has("workout_reminder")) {
         type = "workout_reminder";
         context = `today's session "${planned[0].title}" (${planned[0].duration_min} min) is still open`;
+      }
+      // Silence re-engagement: quiet for 3+ days -> one warm, tiny-ask nudge per 72h
+      if (!type && !p.recovery_flag) {
+        const lastMsg = await sbGet(`messages?user_id=eq.${userId}&order=id.desc&limit=1&select=created_at`);
+        const lastAt = lastMsg && lastMsg[0] ? lastMsg[0].created_at : null;
+        if (!lastAt || lastAt < hoursAgo(72)) {
+          const re = await sbGet(`nudges?user_id=eq.${userId}&type=eq.re_engagement&sent_at=gte.${encodeURIComponent(hoursAgo(72))}&select=id&limit=1`);
+          if (!(re || []).length) {
+            type = "re_engagement";
+            context = "they have been quiet for 3+ days — be warm, zero guilt, make the smallest possible ask (one 10-minute session, or just say hi)";
+          }
+        }
       }
       if (!type && !force) { results.push({ user: userId, skipped: "no candidate" }); continue; }
       if (!type) { type = planned.length ? "workout_reminder" : "encouragement_ping"; context = planned.length ? `today's session "${planned[0].title}" is open` : "general encouragement (demo)"; }
