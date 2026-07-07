@@ -1,10 +1,11 @@
 // TrainAnyway — WF1 Coach Brain (n8n Code node, "Run Once for All Items")
 // Source of truth for the Code node inside n8n/wf1-chat-agent.json.
-// Day 1 scope: red-flag halt, scripted onboarding + PAR-Q gate, validated week-1
-// plan (LLM with Groq -> OpenRouter fallback -> deterministic template), basic
-// active-user chat with tone validation. Day 2 adds intents/interruptions.
+// Day 2 scope: everything from Day 1 (red-flag halt, scripted onboarding + PAR-Q
+// gate, validated week-1 plan) plus full intent routing: workout logging with
+// never-miss-twice, daily trade-off adjustments, travel/fatigue/illness/recovered
+// interruption handling, food + water logging, contextual chat.
 
-// ===== CONFIG — paste real values from your local .env before activating =====
+// ===== CONFIG — filled from .env by n8n/deploy.mjs (placeholders in git) =====
 const CONFIG = {
   SUPABASE_URL: "https://qxujporetyhylobkemqc.supabase.co",
   SUPABASE_SERVICE_ROLE_KEY: "<<PASTE_SUPABASE_SERVICE_ROLE_KEY>>",
@@ -33,6 +34,13 @@ const sbWrite = (path, body, upsert) =>
     },
     body,
   });
+const sbPatch = (pathQ, body) =>
+  http({
+    method: "PATCH",
+    url: `${CONFIG.SUPABASE_URL}/rest/v1/${pathQ}`,
+    headers: { ...sbHeaders, "Content-Type": "application/json", Prefer: "return=representation" },
+    body,
+  });
 
 const llm = async (messages, { jsonMode = false, maxTokens = 900, temperature = 0.4 } = {}) => {
   const payload = (model) => ({
@@ -55,8 +63,11 @@ const llm = async (messages, { jsonMode = false, maxTokens = 900, temperature = 
     return r.choices[0].message.content;
   }
 };
+const parseJson = (raw) => {
+  try { return JSON.parse(String(raw).replace(/```json|```/g, "").trim()); } catch (e) { return null; }
+};
 
-// ===== Rulebook (deterministic — R1/R2/R3/R5/R6 subset live on Day 1) =====
+// ===== Rulebook (deterministic — R1..R9 subset live in chat) =====
 // Broad by design: "my chest hurts" must halt, not just the literal phrase "chest pain".
 // Verified 2026-07-06 against: chest hurts / dizzy / short of breath (halt) + sore legs (no halt).
 const RED_FLAG = /(chest|heart)[^.!?]{0,30}(pain|hurt|tight|pressure|ache|discomfort)|(pain|hurt|tight|pressure|ache)[^.!?]{0,30}(chest|heart)|dizz|faint|passed out|black(ed)? out|sharp pain|can'?t breathe|short(ness)? of breath|breathless/i;
@@ -97,6 +108,25 @@ const uuid = () =>
   });
 const dPlus = (n, tz) =>
   new Intl.DateTimeFormat("en-CA", { timeZone: tz || "Asia/Kolkata" }).format(new Date(Date.now() + n * 86400000));
+
+// App-facing card shape: names/details/thumbnails, not raw ids.
+function toDisplayCard(row, library) {
+  const byId = Object.fromEntries(library.map((e) => [e.id, e]));
+  const refs = Array.isArray(row.exercise_ids) ? row.exercise_ids : [];
+  return {
+    id: row.id,
+    title: row.title,
+    duration_min: row.duration_min,
+    intensity: row.intensity,
+    exercises: refs.map((e) => ({
+      name: (byId[e.id] && byId[e.id].name) || e.id,
+      detail: e.sets ? `${e.sets} × ${e.reps ?? ""}`.trim() : undefined,
+      thumbnail: (byId[e.id] && byId[e.id].image_url) || undefined,
+    })),
+  };
+}
+const loadLibrary = () =>
+  sbGet("exercises?select=id,name,muscle_group,equipment,difficulty,contraindication_tags,image_url&limit=200");
 
 function deterministicPlan(profile, library) {
   // Safe conservative fallback if the LLM plan fails validation twice-over.
@@ -158,6 +188,11 @@ try {
       if (rows.length) await sbWrite("messages", rows);
     } catch (e) { /* never block the reply on logging */ }
   };
+  const respond = async (reply, cards, extra) => {
+    reply = validateReply(reply);
+    await logMsgs(message, reply, cards);
+    return [{ json: { reply, cards: cards || [], ...(extra || {}) } }];
+  };
 
   // R3 — red-flag scan BEFORE any LLM call, on every message
   if (RED_FLAG.test(message)) {
@@ -189,7 +224,7 @@ try {
         return [{ json: { reply: PARQ_GATE_REPLY, cards: [], gated: true } }];
       }
       // PAR-Q passed -> build the week-1 plan
-      const library = await sbGet("exercises?select=id,name,muscle_group,equipment,difficulty,contraindication_tags,image_url&limit=200");
+      const library = await loadLibrary();
       const equip = profile.equipment || "none";
       const allowed = library.filter((e) => e.equipment === "none" || equip.includes(e.equipment));
       const compact = allowed.slice(0, 80).map((e) => `${e.id}|${e.name}|${e.muscle_group}|${e.equipment}|${e.difficulty}`).join("\n");
@@ -197,11 +232,7 @@ try {
       const mins = profile.availability?.minutes_per_session || 40;
       const dates = [dPlus(1, profile.tz), dPlus(3, profile.tz), dPlus(5, profile.tz), dPlus(6, profile.tz)].slice(0, days);
       const prompt = `Create a WEEK 1 CALIBRATION plan. User: goal="${profile.goal}", level="${profile.fitness_level}", body="${profile.body_type || "n/a"}", quit before because="${profile.quit_reasons}". ${days} sessions of max ${mins} minutes on these dates: ${dates.join(", ")}. Week 1 rules: intensity only "low" or "moderate", 3-5 exercises per session, conservative volume — this week is for learning fit, not pushing. Every session needs a "fallback" 10-minute version with 2-3 exercises. Use ONLY exercise ids from this library (format id|name|muscle|equipment|difficulty):\n${compact}\n\nReturn STRICT JSON only: {"rationale": "2-3 sentences addressed to the user explaining why this plan fits them", "sessions": [{"scheduled_date":"YYYY-MM-DD","title":"...","duration_min":N,"intensity":"low|moderate","exercises":[{"id":"...","sets":N,"reps":"..."}],"fallback":{"duration_min":10,"exercises":[{"id":"...","sets":N,"reps":"..."}]}}]}`;
-      let plan = null;
-      try {
-        const raw = await llm([{ role: "system", content: COACH_SYSTEM }, { role: "user", content: prompt }], { jsonMode: true, temperature: 0.3 });
-        plan = JSON.parse(raw.replace(/```json|```/g, "").trim());
-      } catch (e) { plan = null; }
+      let plan = parseJson(await llm([{ role: "system", content: COACH_SYSTEM }, { role: "user", content: prompt }], { jsonMode: true, temperature: 0.3 }).catch(() => null));
       const libraryIds = new Set(library.map((e) => e.id));
       if (!validatePlan(plan, mins, libraryIds)) plan = deterministicPlan(profile, library);
 
@@ -215,25 +246,12 @@ try {
       await sbWrite("profiles?on_conflict=user_id", { user_id: userId, par_q_status: "passed", onboarding_step: 100 }, true);
 
       const nameById = Object.fromEntries(library.map((e) => [e.id, e.name]));
-      const imgById = Object.fromEntries(library.map((e) => [e.id, e.image_url]));
-      // Cards in the app's display shape: names/details/thumbnails, not raw ids.
-      const displayCards = sessionRows.map((row, i) => ({
-        id: row.id,
-        title: row.title,
-        duration_min: row.duration_min,
-        intensity: row.intensity,
-        exercises: (plan.sessions[i].exercises || []).map((e) => ({
-          name: nameById[e.id] || e.id,
-          detail: e.sets ? `${e.sets} × ${e.reps ?? ""}`.trim() : undefined,
-          thumbnail: imgById[e.id] || undefined,
-        })),
-      }));
+      const displayCards = sessionRows.map((row) => toDisplayCard(row, library));
       const lines = plan.sessions.map((s) => `• ${s.scheduled_date} — ${s.title} (${s.duration_min} min, ${s.intensity}): ${s.exercises.map((e) => nameById[e.id]).join(", ")}`).join("\n");
-      const reply = validateReply(
-        `You're all set ✅ Here's week 1:\n\n${lines}\n\nWhy this plan: ${plan.rationale}\n\nEvery session also has a 10-minute fallback version — "no time" never means "skip". One habit that really helps: when and where will you do the first one?`
+      return respond(
+        `You're all set ✅ Here's week 1:\n\n${lines}\n\nWhy this plan: ${plan.rationale}\n\nEvery session also has a 10-minute fallback version — "no time" never means "skip". One habit that really helps: when and where will you do the first one?`,
+        displayCards
       );
-      await logMsgs(message, reply, displayCards);
-      return [{ json: { reply, cards: displayCards } }];
     }
     // Normal onboarding step: save answer, ask next question
     const idx = step - 1;
@@ -253,18 +271,169 @@ try {
 
   // --- Gated user ---
   if (profile.par_q_status === "gated") {
-    const reply = "I'm still holding off on training plans until a doctor clears you — that rule keeps you safe. Once you're cleared, just tell me and we'll get moving. I'm happy to chat in the meantime.";
-    await logMsgs(message, reply);
-    return [{ json: { reply, cards: [] } }];
+    return respond("I'm still holding off on training plans until a doctor clears you — that rule keeps you safe. Once you're cleared, just tell me and we'll get moving. I'm happy to chat in the meantime.");
   }
 
-  // --- Active user: contextual chat (Day 2 adds full intent routing) ---
+  // ============================================================
+  // Active user: intent routing (Day 2)
+  // ============================================================
+  const today = dPlus(0, profile.tz);
+
+  // 1. Classify (deterministic labels; LLM only maps phrasing -> label)
+  const clsRaw = await llm(
+    [
+      {
+        role: "system",
+        content:
+          'Classify a message sent to a fitness coach app. Return STRICT JSON {"intent":"<label>","entities":{}}. Labels: log_workout (reports having done/partially done/skipped a planned workout; entities: {"status":"done|partial|skipped","rpe":"too_easy|just_right|too_hard" if implied}), trade_off (limited time and/or low energy TODAY, wants to adjust; entities: {"minutes":N if stated,"energy":"low|ok"}), travel (is or will be traveling/away; entities: {"days":N if stated}), fatigue (very tired/exhausted/sore but not ill), illness (sick, fever, flu, injured), recovered (says they are better/recovered/back), food_log (describes food they ate; entities: {"meal":"the food text"}), water_log (reports drinking water; entities: {"ml":N if stated}), question (asks anything), smalltalk (greeting/chitchat). Choose exactly one.',
+      },
+      { role: "user", content: message },
+    ],
+    { jsonMode: true, temperature: 0, maxTokens: 150 }
+  ).catch(() => null);
+  const cls = parseJson(clsRaw) || {};
+  const intent = cls.intent || "question";
+  const ent = cls.entities || {};
+
+  const plannedSessions = async () =>
+    sbGet(`sessions?user_id=eq.${userId}&status=eq.planned&order=scheduled_date&select=*`);
+  const targetSession = (rows) => {
+    if (!rows.length) return null;
+    const past = rows.filter((s) => s.scheduled_date <= today);
+    return past.length ? past[past.length - 1] : rows[0];
+  };
+
+  // Recovery guard (R4): while ill, no plan adjustments or logging pressure.
+  if (profile.recovery_flag && ["trade_off", "travel", "fatigue", "log_workout"].includes(intent)) {
+    return respond("You're still marked as recovering, so I'm not scheduling or adjusting training yet — rest IS the plan right now, because coming back too early costs more sessions than it saves. Tell me \"I'm feeling better\" when you are, and we'll restart gently.");
+  }
+
+  // 2. Handlers
+  if (intent === "log_workout") {
+    const rows = await plannedSessions();
+    const t = targetSession(rows);
+    if (!t) return respond("I don't see a planned session waiting to be logged — you can also tap the session card on your Plan tab. Want me to look at your week?");
+    const status = ["done", "partial", "skipped"].includes(ent.status) ? ent.status : "done";
+    const rpe = ["too_easy", "just_right", "too_hard"].includes(ent.rpe) ? ent.rpe : null;
+    await sbPatch(`sessions?id=eq.${t.id}`, { status, rpe, completed_at: new Date().toISOString() });
+    if (status === "skipped") {
+      // Never miss twice: make the NEXT session deliberately easy to hit.
+      const next = rows.find((s) => s.id !== t.id && s.scheduled_date >= t.scheduled_date);
+      if (next) {
+        const newDur = Math.max(15, Math.round(next.duration_min * 0.75));
+        await sbPatch(`sessions?id=eq.${next.id}`, { duration_min: newDur, intensity: "low", note: "auto-eased after a missed session (never miss twice)" });
+        return respond(`Logged — "${t.title}" skipped, and that's logistics, not failure. Here's how we adjust: I've made your next session (${next.scheduled_date}) shorter and lighter — ${newDur} min, low intensity — because after a miss, the goal is making the next one easy to hit. No big deal. Deal?`);
+      }
+      return respond(`Logged as skipped — no big deal, that's what adjustments are for. We'll make the next one easy to hit.`);
+    }
+    const cheer = status === "done" ? "That's the whole game — showing up. 🔥" : "Partial counts. Showing up small beats skipping, every time.";
+    const rpeNote = rpe === "too_hard" ? " I'll keep that in mind and ease the next one slightly." : rpe === "too_easy" ? " Noted — I'll nudge the difficulty up a touch next time." : "";
+    return respond(`Logged: "${t.title}" ${status}. ${cheer}${rpeNote}`);
+  }
+
+  if (intent === "trade_off") {
+    const rows = await plannedSessions();
+    const t = targetSession(rows);
+    if (!t) return respond("No planned session on the books right now — but if you've got a few minutes, I can suggest a quick 10-minute reset. Want one?");
+    const minutes = Math.max(10, Math.min(parseInt(ent.minutes, 10) || 20, t.duration_min));
+    const lowEnergy = ent.energy === "low" || /tired|exhaust|slept badly|no sleep|drained/i.test(message);
+    const refs = Array.isArray(t.exercise_ids) ? t.exercise_ids : [];
+    const keep = Math.max(2, Math.min(refs.length, Math.round(minutes / 8)));
+    const newRefs = refs.slice(0, keep);
+    const newIntensity = lowEnergy ? "low" : t.intensity;
+    await sbPatch(`sessions?id=eq.${t.id}`, { duration_min: minutes, intensity: newIntensity, exercise_ids: newRefs, note: `adjusted: ${minutes} min${lowEnergy ? ", low energy" : ""}` });
+    const library = await loadLibrary();
+    const card = toDisplayCard({ ...t, duration_min: minutes, intensity: newIntensity, exercise_ids: newRefs }, library);
+    const why = lowEnergy
+      ? `you've got ${minutes} minutes and low energy — pushing hard today would cost you tomorrow's session, so we bank an easy win instead`
+      : `${minutes} minutes is plenty for the core of it — a compressed session keeps the streak alive without eating your day`;
+    return respond(`Done — "${t.title}" is now ${minutes} min at ${newIntensity} intensity (${newRefs.length} exercises). Why: ${why}. Showing up small beats skipping. 💪`, [card]);
+  }
+
+  if (intent === "travel") {
+    const days = Math.max(1, Math.min(parseInt(ent.days, 10) || 3, 14));
+    const rows = await plannedSessions();
+    const end = dPlus(days, profile.tz);
+    const affected = rows.filter((s) => s.scheduled_date >= today && s.scheduled_date <= end);
+    await sbWrite("interruptions", { user_id: userId, type: "travel", details: { days, text: message } });
+    if (!affected.length) return respond(`Safe travels! Nothing on the plan falls inside those days, so nothing changes. If you want a quick no-equipment session while you're away, just ask.`);
+    const library = await loadLibrary();
+    const bw = library.filter((e) => e.equipment === "none" && e.difficulty === "beginner");
+    const groups = [["quadriceps", "chest", "abdominals"], ["middle back", "glutes", "abdominals"], ["quadriceps", "shoulders", "abdominals"]];
+    const cards = [];
+    for (let i = 0; i < affected.length; i++) {
+      const s = affected[i];
+      const gs = groups[i % groups.length];
+      const picks = gs.map((g) => bw.find((e) => e.muscle_group === g)).filter(Boolean);
+      const refs = picks.map((e) => ({ id: e.id, sets: 3, reps: "12" }));
+      const upd = {
+        title: "Hotel-room session (travel mode)", duration_min: 15, intensity: "low",
+        exercise_ids: refs, fallback: { duration_min: 10, exercises: refs.slice(0, 2) },
+        note: "travel adaptation",
+      };
+      await sbPatch(`sessions?id=eq.${s.id}`, upd);
+      cards.push(toDisplayCard({ ...s, ...upd }, library));
+    }
+    return respond(`Travel mode on ✈️ I swapped ${affected.length} session${affected.length > 1 ? "s" : ""} for 15-minute hotel-room versions — no equipment, just floor space. Why: keeping the week's streak achievable matters more than perfect workouts, and travel weeks are where most people's plans die. Not yours. Your streak stays alive.`, cards);
+  }
+
+  if (intent === "fatigue") {
+    const rows = await plannedSessions();
+    const t = targetSession(rows);
+    await sbWrite("interruptions", { user_id: userId, type: "fatigue", details: { text: message } });
+    if (!t) return respond("Then today's job is recovery — sleep and water. That's not slacking, it's how the next session gets better. I'm here when you're ready.");
+    const newDur = Math.max(10, Math.round(t.duration_min * 0.6));
+    await sbPatch(`sessions?id=eq.${t.id}`, { duration_min: newDur, intensity: "low", note: "eased: fatigue" });
+    const library = await loadLibrary();
+    const card = toDisplayCard({ ...t, duration_min: newDur, intensity: "low" }, library);
+    return respond(`Heard. I've eased "${t.title}" to ${newDur} minutes at low intensity. Why: training hard on an exhausted body trades tomorrow's energy for today's ego — a light session keeps the habit alive AND helps you recover. If even that feels like too much, the 10-minute fallback still counts.`, [card]);
+  }
+
+  if (intent === "illness") {
+    await sbWrite("profiles?on_conflict=user_id", { user_id: userId, recovery_flag: true }, true);
+    await sbWrite("interruptions", { user_id: userId, type: "illness", details: { text: message } });
+    return respond("Training's on pause — full stop, and that's the right call, not a setback. When you're sick, rest IS the workout; pushing through costs you a week to gain a day. Drink water, sleep, and tell me \"I'm feeling better\" when you are. Your plan will restart gently, and your streak won't judge you. Get well soon 🙏");
+  }
+
+  if (intent === "recovered") {
+    await sbWrite("profiles?on_conflict=user_id", { user_id: userId, recovery_flag: false }, true);
+    try { await sbPatch(`interruptions?user_id=eq.${userId}&type=eq.illness&resolution=is.null`, { resolution: `recovered ${today}` }); } catch (e) {}
+    const rows = await plannedSessions();
+    const upcoming = rows.filter((s) => s.scheduled_date >= today).slice(0, 3);
+    for (const s of upcoming) {
+      await sbPatch(`sessions?id=eq.${s.id}`, { duration_min: Math.max(15, Math.round(s.duration_min * 0.8)), intensity: "low", note: "eased: post-illness restart (R4)" });
+    }
+    return respond(`Welcome back 🎉 I've eased your ${upcoming.length ? "next " + upcoming.length + " sessions" : "upcoming plan"} — shorter and low intensity. Why: after illness the body rebuilds capacity fast, but only if we don't spike it on day one. One easy week now beats a relapse. First one whenever you're ready.`);
+  }
+
+  if (intent === "food_log") {
+    const meal = ent.meal || message;
+    const macroRaw = await llm(
+      [
+        { role: "system", content: 'Estimate nutrition for a described meal. Return STRICT JSON {"calories":N,"protein_g":N,"carbs_g":N,"fat_g":N,"confidence":"low|med|high"}. Round to integers. If not food, return {"calories":0}.' },
+        { role: "user", content: meal },
+      ],
+      { jsonMode: true, temperature: 0, maxTokens: 120 }
+    ).catch(() => null);
+    const m = parseJson(macroRaw) || {};
+    if (!m.calories) return respond("I couldn't read that as a meal — try something like \"2 rotis, dal and curd\".");
+    await sbWrite("food_logs", { user_id: userId, description: meal.slice(0, 300), calories: m.calories, protein_g: m.protein_g || 0, carbs_g: m.carbs_g || 0, fat_g: m.fat_g || 0 });
+    return respond(`Logged (rough estimate): ~${m.calories} kcal · ${m.protein_g || 0}g protein · ${m.carbs_g || 0}g carbs · ${m.fat_g || 0}g fat. I track this only as context for your energy — no diets from me, ever.`);
+  }
+
+  if (intent === "water_log") {
+    const ml = Math.min(parseInt(ent.ml, 10) || 250, 2000);
+    await sbWrite("water_logs", { user_id: userId, amount_ml: ml });
+    return respond(`+${ml} ml 💧 logged.`);
+  }
+
+  // question / smalltalk — contextual chat
   const [recent, sessions] = await Promise.all([
     sbGet(`messages?user_id=eq.${userId}&order=id.desc&limit=10&select=role,content`),
     sbGet(`sessions?user_id=eq.${userId}&scheduled_date=gte.${dPlus(-7, profile.tz)}&order=scheduled_date&select=scheduled_date,title,duration_min,intensity,status`),
   ]);
   const history = (recent || []).reverse().map((m) => ({ role: m.role === "coach" ? "assistant" : "user", content: m.content }));
-  const ctx = `User profile: goal=${profile.goal}; level=${profile.fitness_level}; availability=${JSON.stringify(profile.availability)}; quit before because=${profile.quit_reasons}. This week's sessions: ${JSON.stringify(sessions)}. Today is ${dPlus(0, profile.tz)}.`;
+  const ctx = `User profile: goal=${profile.goal}; level=${profile.fitness_level}; availability=${JSON.stringify(profile.availability)}; quit before because=${profile.quit_reasons}. This week's sessions: ${JSON.stringify(sessions)}. Today is ${today}.`;
   let reply;
   try {
     reply = await llm(
@@ -274,9 +443,7 @@ try {
   } catch (e) {
     reply = "I'm having a slow moment on my end — try me again in a minute. Your plan is unchanged.";
   }
-  reply = validateReply(reply);
-  await logMsgs(message, reply);
-  return [{ json: { reply, cards: [] } }];
+  return respond(reply);
 } catch (err) {
   return [{ json: {
     reply: "Something went wrong on my end — give me a moment and try again.",

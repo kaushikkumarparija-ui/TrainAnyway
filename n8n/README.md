@@ -91,3 +91,24 @@ after a stale-webhook conflict blocked activation on the original path):
 - ✅ `plans`/`sessions` rows written; every exercise id validates against the library
 - ✅ PAR-Q "YES" gates the user (second test user `test2@trainanyway.app`, id `7d0265aa-1b3e-431d-abf2-f1ef006dd4cd`, is left in gated state — useful for demoing)
 - ✅ Red-flag halt verified with "my chest hurts" / "dizzy" / "short of breath"; benign "sore legs" correctly NOT halted (regex broadened after first version missed "chest hurts")
+
+## Day 2 — all four workflows live (2026-07-07) ✅
+
+Deploy/update everything with `node n8n/deploy.mjs` (reads `../.env`, injects keys,
+creates/updates by name, activates). Single workflow: `node n8n/deploy.mjs wf3`.
+
+| Workflow | id | Triggers | Purpose |
+|---|---|---|---|
+| WF1 — Chat Agent | t0L0y1xfLa0VVeMB | POST `/webhook/trainanyway-chat` | onboarding, red-flag halt, **intent routing**: log_workout (+never-miss-twice), trade_off, travel, fatigue, illness/recovered (R4), food_log, water_log, chat |
+| WF2 — Plan Engine | tirg4abwXF8Pf99F | hourly cron (fires Sun 18:00 local per user) + POST `/webhook/trainanyway-wf2-run` `{user_id}` | weekly regeneration from adherence/RPE/interruptions, R1 load cap, LLM retry → deterministic fallback |
+| WF3 — Nudge Engine | E6Lr1SY1MhaTWwF7 | 30-min cron + POST `/webhook/trainanyway-wf3-run` `{user_id, force:true}` | plan_ready/workout_reminder nudges, quiet hours + max 2/day + 4h gap (R7), style from motivation_weights, Telegram w/ in-app fallback, 6h outcome tracking |
+| WF4 — Telegram Gateway | QjzfBLMUzydYQ6XX | POST `/webhook/trainanyway-telegram` (set as bot webhook) | `/start <token>` linking, inbound chat routed through WF1, replies in Telegram |
+
+Verified: J2 trade-off (compressed session + why), J3 skip → never-miss-twice eased
+next session, J4 travel → hotel-room swaps, J5 illness → halt + recovery_flag →
+guarded while sick → gentle restart on "feeling better", food/water logging, WF2
+manual regeneration (0.85 factor on low adherence), WF3 forced nudge (progress style,
+in-app fallback), WF4 token linking with simulated update.
+
+Remaining Day-2 gate item: a real nudge on a real phone — link Telegram via the app
+(Settings → Connect) then `POST /webhook/trainanyway-wf3-run {user_id, force:true}`.
