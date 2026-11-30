@@ -9,6 +9,17 @@ const CONFIG = {
   TELEGRAM_BOT_TOKEN: "<<PASTE_TELEGRAM_BOT_TOKEN>>",
   WF1_WEBHOOK: "<<PASTE_WF1_WEBHOOK_URL>>",
   INTERNAL_SECRET: "<<PASTE_N8N_INTERNAL_SECRET>>",
+  TELEGRAM_WEBHOOK_SECRET: "<<PASTE_TELEGRAM_WEBHOOK_SECRET>>",
+};
+
+// Telegram sends the secret_token given to setWebhook (n8n/deploy.mjs) in this
+// header on every update. Anything without it didn't come from Telegram.
+// An unfilled placeholder or short secret never matches, so it fails closed.
+const fromTelegram = (inp) => {
+  const s = CONFIG.TELEGRAM_WEBHOOK_SECRET;
+  if (!s || s.startsWith("<<") || s.length < 16) return false;
+  const got = (inp.headers || {})["x-telegram-bot-api-secret-token"];
+  return typeof got === "string" && got === s;
 };
 
 const http = (opts) => this.helpers.httpRequest({ json: true, ...opts });
@@ -20,6 +31,7 @@ const tgSend = (chatId, text) =>
 
 try {
   const inp = $input.first().json;
+  if (!fromTelegram(inp)) return [{ json: { ok: false, error: "unauthorized" } }];
   const update = inp.body ?? inp;
   const msg = update.message;
   if (!msg || !msg.chat) return [{ json: { ok: true, ignored: true } }];

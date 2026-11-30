@@ -21,7 +21,19 @@ The webhook never trusts a bare `user_id` in the body. A request is accepted onl
 - or the **`x-trainanyway-secret`** header equal to `N8N_INTERNAL_SECRET`. This is for server-side callers such as WF4 (Telegram) and the smoke tests below, and only then is the body's `user_id` used.
 
 The WF2 and WF3 **Manual Run** webhooks need the same header. Their schedule triggers don't.
-Anything else gets "Please sign in again" (WF1) or `{"error":"unauthorized"}` (WF2/WF3).
+
+**WF4 (Telegram)** accepts an update only if it carries Telegram's
+`X-Telegram-Bot-Api-Secret-Token` header equal to `TELEGRAM_WEBHOOK_SECRET`.
+`deploy.mjs` registers the bot's webhook with that `secret_token`, so Telegram sends it on every update.
+If you set up WF4 by hand, register it yourself:
+
+```bash
+curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
+  -H "Content-Type: application/json" \
+  -d "{\"url\":\"https://<your-n8n-host>/webhook/trainanyway-telegram\",\"secret_token\":\"$TELEGRAM_WEBHOOK_SECRET\"}"
+```
+
+Anything else gets "Please sign in again" (WF1) or `{"error":"unauthorized"}` (WF2, WF3 and WF4).
 
 **Recommended:** deploy with `node n8n/deploy.mjs`, which fills every placeholder from `.env`.
 

@@ -21,7 +21,10 @@ if (!env.N8N_BASE_URL) throw new Error("Set N8N_BASE_URL in .env (e.g. https://y
 const BASE = `${env.N8N_BASE_URL.replace(/\/+$/, "")}/api/v1`;
 if (!env.N8N_INTERNAL_SECRET || env.N8N_INTERNAL_SECRET.length < 16)
   throw new Error("Set N8N_INTERNAL_SECRET in .env (16+ random chars, e.g. `openssl rand -hex 24`)");
-const H = { "X-N8N-API-KEY": env.N8N_API_KEY, "Content-Type": "application/json" };
+// Telegram only allows A-Z a-z 0-9 _ - in a webhook secret_token (1–256 chars).
+if (!/^[A-Za-z0-9_-]{16,256}$/.test(env.TELEGRAM_WEBHOOK_SECRET || ""))
+  throw new Error("Set TELEGRAM_WEBHOOK_SECRET in .env (16+ chars of A-Z a-z 0-9 _ -, e.g. `openssl rand -hex 24`)");
+const H ={ "X-N8N-API-KEY": env.N8N_API_KEY, "Content-Type": "application/json" };
 
 const inject = (code) =>
   code
@@ -30,7 +33,8 @@ const inject = (code) =>
     .replace(/<<PASTE_OPENROUTER_API_KEY>>/g, env.OPENROUTER_API_KEY)
     .replace(/<<PASTE_TELEGRAM_BOT_TOKEN>>/g, env.TELEGRAM_BOT_TOKEN)
     .replace(/<<PASTE_WF1_WEBHOOK_URL>>/g, env.N8N_CHAT_WEBHOOK_URL)
-    .replace(/<<PASTE_N8N_INTERNAL_SECRET>>/g, env.N8N_INTERNAL_SECRET);
+    .replace(/<<PASTE_N8N_INTERNAL_SECRET>>/g, env.N8N_INTERNAL_SECRET)
+    .replace(/<<PASTE_TELEGRAM_WEBHOOK_SECRET>>/g, env.TELEGRAM_WEBHOOK_SECRET);
 
 const webhook = (name, path_, responseMode, pos) => ({
   parameters: { httpMethod: "POST", path: path_, responseMode, options: {} },
@@ -119,4 +123,19 @@ for (const [key, make] of Object.entries(WORKFLOWS)) {
     const act = await (await fetch(`${BASE}/workflows/${id}/activate`, { method: "POST", headers: H })).json();
     console.log(`${def.name}: active=${act.active ?? act.message}`);
   }
+}
+
+// Point the bot at WF4 with the same secret WF4 checks. Telegram then sends it
+// as the X-Telegram-Bot-Api-Secret-Token header on every update, so WF4 can
+// drop requests that didn't come from Telegram. Other webhook settings
+// (allowed_updates etc.) are left as they were.
+if (!only || only === "wf4") {
+  const url = `${env.N8N_BASE_URL.replace(/\/+$/, "")}/webhook/trainanyway-telegram`;
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url, secret_token: env.TELEGRAM_WEBHOOK_SECRET }),
+  });
+  const j = await r.json().catch(() => ({}));
+  console.log(`Telegram setWebhook (with secret): ${j.ok ? "ok" : "FAILED " + (j.description || r.status)}`);
 }
