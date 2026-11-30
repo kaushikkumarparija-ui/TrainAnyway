@@ -9,7 +9,7 @@ node seed/seed-demo.mjs        # resets Maya to pristine 6-weeks-in state
 ```
 
 - App running (Lovable hosted URL, or `npm run dev` in train-anyway-coach) on the demo phone/laptop
-- Telegram open on the presenter's phone (@Kaushikiii_bot chat visible)
+- Telegram open on the presenter's phone (@<your_bot> chat visible)
 - Accounts: **Maya (demo button)** `demo@trainanyway.app / TrainAnyway#Demo1` · fresh-onboarding spare `test@trainanyway.app / TrainAnyway#Test1` (reset first: delete its profile row) · PAR-Q-gated `test2@trainanyway.app`
 
 ## The script
@@ -30,9 +30,9 @@ In Maya's chat, type: **"I'm exhausted and only have 20 minutes today"**
 
 **5. The nudge on a real phone** *(~30s — criterion 4)*
 ```bash
-curl -X POST https://info15779.n8n-wsk.com/webhook/trainanyway-wf3-run \
+curl -X POST https://<your-n8n-host>/webhook/trainanyway-wf3-run \
   -H "Content-Type: application/json" \
-  -d '{"user_id":"ff7327f5-cdbb-4040-b22b-d2c599bbb8c0","force":true}'
+  -d '{"user_id":"<maya-user-id>","force":true}'
 ```
 Presenter's phone pings — a progress-styled line, because Maya's motivation weights were **learned from nudge outcomes** (show `motivation_weights`: progress 0.41 after adaptation ran on 16 outcome rows).
 

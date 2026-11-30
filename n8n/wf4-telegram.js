@@ -7,7 +7,7 @@ const CONFIG = {
   SUPABASE_URL: "https://qxujporetyhylobkemqc.supabase.co",
   SUPABASE_SERVICE_ROLE_KEY: "<<PASTE_SUPABASE_SERVICE_ROLE_KEY>>",
   TELEGRAM_BOT_TOKEN: "<<PASTE_TELEGRAM_BOT_TOKEN>>",
-  WF1_WEBHOOK: "https://info15779.n8n-wsk.com/webhook/trainanyway-chat",
+  WF1_WEBHOOK: "<<PASTE_WF1_WEBHOOK_URL>>",
 };
 
 const http = (opts) => this.helpers.httpRequest({ json: true, ...opts });

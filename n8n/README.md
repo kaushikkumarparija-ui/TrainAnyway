@@ -1,6 +1,6 @@
 # n8n workflows — setup guide
 
-Instance: `https://info15779.n8n-wsk.com` (third-party n8n host — keys are rotatable if ever in doubt)
+Instance: `https://<your-n8n-host>` (third-party n8n host — keys are rotatable if ever in doubt)
 
 ## WF1 — Chat Agent (Day 1)
 
@@ -32,21 +32,21 @@ validator (no guilt, no diet advice).
 
 | Mode | URL | When |
 |---|---|---|
-| Production | `https://info15779.n8n-wsk.com/webhook/trainanyway-chat` | workflow toggled Active — use this in the app |
-| Test | `https://info15779.n8n-wsk.com/webhook-test/trainanyway-chat` | only while "Listen for test event" is running in the editor |
+| Production | `https://<your-n8n-host>/webhook/trainanyway-chat` | workflow toggled Active — use this in the app |
+| Test | `https://<your-n8n-host>/webhook-test/trainanyway-chat` | only while "Listen for test event" is running in the editor |
 
 ### Smoke test (Day 1 gate)
 
 A confirmed test user exists in Supabase auth:
-`test@trainanyway.app` / `TrainAnyway#Test1` / id `1de4def3-c59c-43ea-98ba-7ca6f37a5c37`
+`test@trainanyway.app` / `TrainAnyway#Test1` / id `<test-user-id>`
 
 With the workflow Active, run each of these and check the reply:
 
 ```bash
 # 1. Cold start — should reply with the goal question
-curl -s -X POST https://info15779.n8n-wsk.com/webhook/trainanyway-chat \
+curl -s -X POST https://<your-n8n-host>/webhook/trainanyway-chat \
   -H "Content-Type: application/json" \
-  -d '{"user_id":"1de4def3-c59c-43ea-98ba-7ca6f37a5c37","message":"hi"}'
+  -d '{"user_id":"<test-user-id>","message":"hi"}'
 
 # 2..8. Answer each onboarding question in turn, e.g.:
 #   "get consistent again" -> "beginner, coming back" -> "3 days, 40 min"
@@ -66,7 +66,7 @@ To reset the test user and run onboarding again:
 
 ```sql
 -- Supabase SQL editor
-delete from profiles where user_id = '1de4def3-c59c-43ea-98ba-7ca6f37a5c37';
+delete from profiles where user_id = '<test-user-id>';
 -- (cascades to plans/sessions/messages/interruptions)
 ```
 
@@ -89,7 +89,7 @@ after a stale-webhook conflict blocked activation on the original path):
 
 - ✅ Fresh user onboarded end-to-end; week-1 plan with rationale (3 sessions, 40 min, low/moderate)
 - ✅ `plans`/`sessions` rows written; every exercise id validates against the library
-- ✅ PAR-Q "YES" gates the user (second test user `test2@trainanyway.app`, id `7d0265aa-1b3e-431d-abf2-f1ef006dd4cd`, is left in gated state — useful for demoing)
+- ✅ PAR-Q "YES" gates the user (second test user `test2@trainanyway.app`, id `<test2-user-id>`, is left in gated state — useful for demoing)
 - ✅ Red-flag halt verified with "my chest hurts" / "dizzy" / "short of breath"; benign "sore legs" correctly NOT halted (regex broadened after first version missed "chest hurts")
 
 ## Day 2 — all four workflows live (2026-07-07) ✅
