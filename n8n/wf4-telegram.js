@@ -8,6 +8,7 @@ const CONFIG = {
   SUPABASE_SERVICE_ROLE_KEY: "<<PASTE_SUPABASE_SERVICE_ROLE_KEY>>",
   TELEGRAM_BOT_TOKEN: "<<PASTE_TELEGRAM_BOT_TOKEN>>",
   WF1_WEBHOOK: "<<PASTE_WF1_WEBHOOK_URL>>",
+  INTERNAL_SECRET: "<<PASTE_N8N_INTERNAL_SECRET>>",
 };
 
 const http = (opts) => this.helpers.httpRequest({ json: true, ...opts });
@@ -54,7 +55,7 @@ try {
   let reply = "I'm having a slow moment — try again in a minute.";
   let hasCards = false;
   try {
-    const r = await http({ method: "POST", url: CONFIG.WF1_WEBHOOK, headers: { "Content-Type": "application/json" }, body: { user_id: userId, message: text } });
+    const r = await http({ method: "POST", url: CONFIG.WF1_WEBHOOK, headers: { "Content-Type": "application/json", "x-trainanyway-secret": CONFIG.INTERNAL_SECRET }, body: { user_id: userId, message: text } });
     reply = r.reply || reply;
     hasCards = Array.isArray(r.cards) && r.cards.length > 0;
   } catch (e) { /* keep fallback reply */ }

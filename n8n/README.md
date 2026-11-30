@@ -13,16 +13,29 @@ PAR-Q hard gate → validated week-1 plan (Groq, OpenRouter fallback, determinis
 as last resort) → contextual coach chat for onboarded users. All replies pass a tone
 validator (no guilt, no diet advice).
 
+### Who can call it
+
+The webhook never trusts a bare `user_id` in the body. A request is accepted only if it carries:
+
+- **`access_token`** in the body: the user's Supabase session token, which is what the app sends. WF1 verifies it with Supabase Auth and takes the user ID *from the token*. Any `user_id` in the body is ignored.
+- or the **`x-trainanyway-secret`** header equal to `N8N_INTERNAL_SECRET`. This is for server-side callers such as WF4 (Telegram) and the smoke tests below, and only then is the body's `user_id` used.
+
+The WF2 and WF3 **Manual Run** webhooks need the same header. Their schedule triggers don't.
+Anything else gets "Please sign in again" (WF1) or `{"error":"unauthorized"}` (WF2/WF3).
+
+**Recommended:** deploy with `node n8n/deploy.mjs`, which fills every placeholder from `.env`.
+
 ### Import (2 minutes)
 
 1. Open your n8n instance → **Workflows** → **⋯ (top right) → Import from File**
    (or press `Ctrl+O` in the editor).
 2. Pick `wf1-chat-agent.json` from this folder.
-3. Open the **Coach Brain** node. At the top of the code, replace the three
-   `<<PASTE_...>>` placeholders with the real values from `E:\TrainAnyway\.env`:
+3. Open the **Coach Brain** node. At the top of the code, replace the four
+   `<<PASTE_...>>` placeholders with the real values from your `.env`:
    - `SUPABASE_SERVICE_ROLE_KEY`
    - `GROQ_API_KEY`
    - `OPENROUTER_API_KEY`
+   - `N8N_INTERNAL_SECRET`
 4. **Save**, then toggle the workflow **Active** (top right).
 
 > Note: keys live inside the Code node for MVP speed. That means *do not export this
@@ -40,13 +53,18 @@ validator (no guilt, no diet advice).
 A confirmed test user exists in Supabase auth:
 `test@trainanyway.app` / `TrainAnyway#Test1` / id `<test-user-id>`
 
-With the workflow Active, run each of these and check the reply:
+With the workflow Active, run each of these and check the reply.
+`$N8N_INTERNAL_SECRET` is the value from your `.env`:
 
 ```bash
 # 1. Cold start — should reply with the goal question
 curl -s -X POST https://<your-n8n-host>/webhook/trainanyway-chat \
   -H "Content-Type: application/json" \
+  -H "x-trainanyway-secret: $N8N_INTERNAL_SECRET" \
   -d '{"user_id":"<test-user-id>","message":"hi"}'
+
+# Without the header (or with a wrong one) the reply must be
+# "Please sign in again to chat with your coach." and nothing is written.
 
 # 2..8. Answer each onboarding question in turn, e.g.:
 #   "get consistent again" -> "beginner, coming back" -> "3 days, 40 min"

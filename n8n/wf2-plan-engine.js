@@ -11,6 +11,16 @@ const CONFIG = {
   OPENROUTER_API_KEY: "<<PASTE_OPENROUTER_API_KEY>>",
   GROQ_MODEL: "llama-3.3-70b-versatile",
   OPENROUTER_MODEL: "meta-llama/llama-3.3-70b-instruct:free",
+  INTERNAL_SECRET: "<<PASTE_N8N_INTERNAL_SECRET>>",
+};
+
+// True only when the caller sent the shared secret. An unfilled placeholder or
+// a short secret never matches, so a misconfigured deploy fails closed.
+const isInternalCall = (inp) => {
+  const s = CONFIG.INTERNAL_SECRET;
+  if (!s || s.startsWith("<<") || s.length < 16) return false;
+  const got = (inp.headers || {})["x-trainanyway-secret"];
+  return typeof got === "string" && got === s;
 };
 
 const http = (opts) => this.helpers.httpRequest({ json: true, ...opts });
@@ -63,6 +73,9 @@ function validatePlan(plan, minutes, libraryIds, maxLoad) {
 const results = [];
 try {
   const inp = $input.first().json;
+  // Schedule ticks carry no HTTP headers; a webhook call ("Manual Run") does,
+  // and must present the shared secret — otherwise anyone could fire it.
+  if (inp.headers && !isInternalCall(inp)) return [{ json: { ok: false, error: "unauthorized" } }];
   const forceUser = inp.body && inp.body.user_id;
 
   let users;

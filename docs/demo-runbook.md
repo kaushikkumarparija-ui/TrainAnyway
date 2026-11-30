@@ -32,6 +32,7 @@ In Maya's chat, type: **"I'm exhausted and only have 20 minutes today"**
 ```bash
 curl -X POST https://<your-n8n-host>/webhook/trainanyway-wf3-run \
   -H "Content-Type: application/json" \
+  -H "x-trainanyway-secret: $N8N_INTERNAL_SECRET" \
   -d '{"user_id":"<maya-user-id>","force":true}'
 ```
 Presenter's phone pings — a progress-styled line, because Maya's motivation weights were **learned from nudge outcomes** (show `motivation_weights`: progress 0.41 after adaptation ran on 16 outcome rows).

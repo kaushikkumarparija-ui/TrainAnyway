@@ -13,6 +13,17 @@ const CONFIG = {
   OPENROUTER_API_KEY: "<<PASTE_OPENROUTER_API_KEY>>",
   GROQ_MODEL: "llama-3.3-70b-versatile",
   OPENROUTER_MODEL: "meta-llama/llama-3.3-70b-instruct:free",
+  INTERNAL_SECRET: "<<PASTE_N8N_INTERNAL_SECRET>>",
+};
+
+// True only when the caller sent the shared secret (WF4, smoke tests). An
+// unfilled placeholder or a short secret never matches, so a misconfigured
+// deploy fails closed.
+const isInternalCall = (inp) => {
+  const s = CONFIG.INTERNAL_SECRET;
+  if (!s || s.startsWith("<<") || s.length < 16) return false;
+  const got = (inp.headers || {})["x-trainanyway-secret"];
+  return typeof got === "string" && got === s;
 };
 
 // ===== HTTP helpers =====
@@ -175,9 +186,26 @@ const STEPS = [
 try {
   const inp = $input.first().json;
   const payload = inp.body ?? inp;
-  const userId = payload.user_id;
   const message = String(payload.message || "").trim();
-  if (!userId) return [{ json: { reply: "Missing user_id.", cards: [] } }];
+
+  // ---- Who is this? Never trust a bare user_id from the request body. ----
+  // 1. App: a Supabase access token, verified with Supabase Auth → user id.
+  // 2. Internal callers (WF4 Telegram, smoke tests): the shared secret header,
+  //    in which case the body's user_id is trusted.
+  let userId = null;
+  if (payload.access_token) {
+    try {
+      const u = await http({
+        method: "GET",
+        url: `${CONFIG.SUPABASE_URL}/auth/v1/user`,
+        headers: { apikey: CONFIG.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${payload.access_token}` },
+      });
+      userId = (u && u.id) || null;
+    } catch (e) { userId = null; }
+  } else if (isInternalCall(inp)) {
+    userId = payload.user_id || null;
+  }
+  if (!userId) return [{ json: { reply: "Please sign in again to chat with your coach.", cards: [] } }];
 
   const logMsgs = async (userText, coachText, cards) => {
     try {

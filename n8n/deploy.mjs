@@ -19,6 +19,8 @@ const env = Object.fromEntries(
 
 if (!env.N8N_BASE_URL) throw new Error("Set N8N_BASE_URL in .env (e.g. https://your-n8n-host)");
 const BASE = `${env.N8N_BASE_URL.replace(/\/+$/, "")}/api/v1`;
+if (!env.N8N_INTERNAL_SECRET || env.N8N_INTERNAL_SECRET.length < 16)
+  throw new Error("Set N8N_INTERNAL_SECRET in .env (16+ random chars, e.g. `openssl rand -hex 24`)");
 const H = { "X-N8N-API-KEY": env.N8N_API_KEY, "Content-Type": "application/json" };
 
 const inject = (code) =>
@@ -27,7 +29,8 @@ const inject = (code) =>
     .replace(/<<PASTE_GROQ_API_KEY>>/g, env.GROQ_API_KEY)
     .replace(/<<PASTE_OPENROUTER_API_KEY>>/g, env.OPENROUTER_API_KEY)
     .replace(/<<PASTE_TELEGRAM_BOT_TOKEN>>/g, env.TELEGRAM_BOT_TOKEN)
-    .replace(/<<PASTE_WF1_WEBHOOK_URL>>/g, env.N8N_CHAT_WEBHOOK_URL);
+    .replace(/<<PASTE_WF1_WEBHOOK_URL>>/g, env.N8N_CHAT_WEBHOOK_URL)
+    .replace(/<<PASTE_N8N_INTERNAL_SECRET>>/g, env.N8N_INTERNAL_SECRET);
 
 const webhook = (name, path_, responseMode, pos) => ({
   parameters: { httpMethod: "POST", path: path_, responseMode, options: {} },
